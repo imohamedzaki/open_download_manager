@@ -8,12 +8,14 @@ from PySide6.QtWidgets import (
     QLabel, QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from odm.runtime.paths import browser_extension_root
+
 
 class BrowserIntegrationDialog(QDialog):
-    def __init__(self, bridge, project_root: Path, parent=None):
+    def __init__(self, bridge, project_root: Path | None = None, parent=None):
         super().__init__(parent)
         self.bridge = bridge
-        self.project_root = project_root
+        self.project_root = project_root or browser_extension_root().parent
         self.settings = QSettings()
 
         self.setWindowTitle("Browser Integration")
@@ -99,3 +101,40 @@ class BrowserIntegrationDialog(QDialog):
             QMessageBox.warning(self, "Browser Extension", f"Extension folder not found:\n{path}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+_FIRST_RUN_KEY = "integration/browser_extension_prompt_answered"
+
+
+def maybe_prompt_browser_extension_install(bridge, parent=None) -> None:
+    """Ask once whether to set up browser integration; remember the answer.
+
+    Shown on first launch only (tracked via QSettings). Accepting opens
+    BrowserIntegrationDialog so the user can load the extension into their
+    browser(s); declining is remembered and the prompt is not shown again.
+    The feature stays reachable afterwards via the Browser toolbar action.
+    """
+    settings = QSettings()
+    if settings.value(_FIRST_RUN_KEY, False, type=bool):
+        return
+    settings.setValue(_FIRST_RUN_KEY, True)
+
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("Set Up Browser Integration?")
+    box.setText(
+        "Open Download Manager can capture downloads directly from your "
+        "browser (Chrome, Edge, or Firefox)."
+    )
+    box.setInformativeText(
+        "This adds an extension that hands download links to ODM instead "
+        "of the browser's own downloader. You can set this up now or skip "
+        "it — it's always available later from the Browser button."
+    )
+    install_button = box.addButton("Set Up Now", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(install_button)
+    box.exec()
+
+    if box.clickedButton() is install_button:
+        BrowserIntegrationDialog(bridge, parent=parent).exec()

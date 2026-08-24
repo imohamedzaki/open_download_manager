@@ -12,7 +12,7 @@ from odm.core.manager import DownloadManager
 from odm.runtime.paths import database_path
 from odm.runtime.logging_setup import configure_logging
 from odm.runtime.crash_handler import install_exception_hook
-from .main_window import MainWindow
+from odm.gui.main_window import MainWindow
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,7 +34,7 @@ def main() -> None:
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
 
-    logo = Path(__file__).resolve().parent / "assets" / "open_download_manager_logo.png"
+    logo = Path(__file__).resolve().parent / "assets" / "odm_icon_mark.png"
     if logo.exists():
         app.setWindowIcon(QIcon(str(logo)))
 

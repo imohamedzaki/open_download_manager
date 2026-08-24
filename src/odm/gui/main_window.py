@@ -22,7 +22,7 @@ from .settings_dialog import SettingsDialog
 from .properties_dialog import PropertiesDialog
 from .queue_dialog import QueueDialog
 from .scheduler_dialog import SchedulerDialog
-from .browser_integration_dialog import BrowserIntegrationDialog
+from .browser_integration_dialog import BrowserIntegrationDialog, maybe_prompt_browser_extension_install
 from .browser_capture_dialog import BrowserCaptureDialog
 from .capture_rules_dialog import CaptureRulesDialog
 from .media_download_dialog import MediaDownloadDialog
@@ -102,18 +102,58 @@ class MainWindow(QMainWindow):
         self.manager.start_scheduler()
         self.refresh()
 
+        QTimer.singleShot(400, self._maybe_prompt_browser_extension)
+
     @property
     def asset_dir(self) -> Path:
         return Path(__file__).resolve().parent / "assets"
 
     def _set_icon(self) -> None:
-        logo = self.asset_dir / "open_download_manager_logo.png"
+        logo = self.asset_dir / "odm_icon_mark.png"
         if logo.exists():
             self.setWindowIcon(QIcon(str(logo)))
 
     def _icon(self, name: str) -> QIcon:
         path = self.asset_dir / "icons" / name
         return QIcon(str(path)) if path.exists() else QIcon()
+
+    def _standard_icon(self, pixmap: QStyle.StandardPixmap) -> QIcon:
+        return self.style().standardIcon(pixmap)
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = None
+            return
+
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = self._standard_icon(QStyle.StandardPixmap.SP_DriveNetIcon)
+
+        self.tray = QSystemTrayIcon(icon, self)
+        self.tray.setToolTip("Open Download Manager")
+
+        menu = QMenu(self)
+        show_action = QAction("Show", self)
+        show_action.triggered.connect(self._restore_from_tray)
+        menu.addAction(show_action)
+        menu.addSeparator()
+        menu.addAction(self.exit_action)
+        self.tray.setContextMenu(menu)
+
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._restore_from_tray()
 
     def _create_actions(self) -> None:
         self.add_action = QAction(self._icon("add.svg"), "Add URL", self)
@@ -149,7 +189,7 @@ class MainWindow(QMainWindow):
         self.options_action.triggered.connect(self.open_options)
 
         self.scheduler_action = QAction(self._icon("scheduler.svg"), "Scheduler", self)
-        self.scheduler_action.triggered.connect(self.open_scheduler)
+        self.scheduler_action.triggered.connect(self.scheduler_placeholder)
 
         self.start_queue_action = QAction(self._icon("queue_start.svg"), "Start Queue", self)
         self.start_queue_action.triggered.connect(self.manager.start_scheduler)
@@ -403,6 +443,11 @@ class MainWindow(QMainWindow):
         QProgressBar::chunk { background: #2486ef; border-radius: 3px; }
         """)
 
+    def _process_schedules(self) -> None:
+        created = self.manager.process_due_schedules()
+        if created:
+            self.refresh()
+
     def refresh(self) -> None:
         tasks = self.manager.list_downloads()
         current_status = {task.id: task.status.value for task in tasks}
@@ -585,11 +630,14 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, "About Open Download Manager", "<b>Open Download Manager 0.11.0</b><br><br>Modern open-source download manager built with Python and PySide6.<br>Phase 10 adds an advanced transfer window, live speed/connection visualization, file actions, category routing and queue-completion automation.")
 
     def open_browser_integration(self) -> None:
-        BrowserIntegrationDialog(
-            self.browser_bridge,
-            Path(__file__).resolve().parents[3],
-            self,
-        ).exec()
+        BrowserIntegrationDialog(self.browser_bridge, parent=self).exec()
+
+    def _maybe_prompt_browser_extension(self) -> None:
+        maybe_prompt_browser_extension_install(self.browser_bridge, parent=self)
+
+    def open_queue_manager(self) -> None:
+        QueueDialog(self.manager, self).exec()
+        self.refresh()
 
     def open_browser_capture(self) -> None:
         BrowserCaptureDialog(self.manager,self).exec()

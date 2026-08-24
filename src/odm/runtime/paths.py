@@ -69,3 +69,16 @@ def default_download_root() -> Path:
 
 def database_path() -> Path:
     return data_root() / "odm.db"
+
+
+def browser_extension_root() -> Path:
+    """Directory containing the chromium/ and firefox/ extension folders.
+
+    In a frozen build the installer copies browser-extension/ next to the
+    executable (see build/windows/installer.iss). In a source checkout it
+    lives at the project root, three levels above this file
+    (src/odm/runtime/paths.py -> project root).
+    """
+    if is_frozen():
+        return executable_dir() / "browser-extension"
+    return Path(__file__).resolve().parents[3] / "browser-extension"
