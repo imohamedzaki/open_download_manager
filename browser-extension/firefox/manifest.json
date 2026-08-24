@@ -1,0 +1,47 @@
+{
+  "manifest_version": 2,
+  "name": "Open Download Manager Integration",
+  "version": "0.7.0",
+  "description": "Send Firefox downloads and discover page resources for Open Download Manager.",
+  "permissions": [
+    "downloads",
+    "cookies",
+    "contextMenus",
+    "storage",
+    "tabs",
+    "notifications",
+    "<all_urls>",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content_script.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_action": {
+    "default_title": "Open Download Manager",
+    "default_popup": "popup.html",
+    "default_icon": "icons/icon48.png"
+  },
+  "icons": {
+    "48": "icons/icon48.png",
+    "96": "icons/icon128.png"
+  },
+  "applications": {
+    "gecko": {
+      "id": "open-download-manager@local"
+    }
+  }
+}
