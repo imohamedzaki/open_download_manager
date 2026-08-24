@@ -6,6 +6,15 @@ with an IDM-inspired workflow and a modern PySide6 user interface.
 Phase 13 completes the original development roadmap and marks the first stable
 release target: **1.0.0**.
 
+## Download
+
+Windows builds are published on the [Releases page](https://github.com/imohamedzaki/open_download_manager/releases/latest).
+
+- [**OpenDownloadManager-Setup-1.0.0.exe**](https://github.com/imohamedzaki/open_download_manager/releases/latest/download/OpenDownloadManager-Setup-1.0.0.exe) — installer (recommended). Adds Start Menu / desktop shortcuts and an uninstaller.
+- [**OpenDownloadManager.exe**](https://github.com/imohamedzaki/open_download_manager/releases/latest/download/OpenDownloadManager.exe) — standalone executable. No installation; run it directly.
+
+Requires Windows 10/11 (x64).
+
 ## Major capabilities
 
 ### Download engine
