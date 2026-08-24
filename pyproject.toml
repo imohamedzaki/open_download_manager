@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-download-manager"
+version = "1.0.0"
+description = "A fast, open-source IDM-style download manager written in Python."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Open Download Manager Contributors" }]
+license = { text = "MIT" }
+dependencies = [
+  "certifi>=2025.0.0",
+  "PySide6>=6.8",
+  "urllib3>=2.5.0",
+  "PySocks>=1.7.1"
+]
+
+[project.scripts]
+odm-release-check = "odm.runtime.release_check:main"
+odm-diagnostics = "odm.runtime.diagnostics:main"
+odm = "odm.main:main"
+odm-gui = "odm.gui.app:main"
+odm-browser-bridge = "odm.integration.browser_bridge:main"
+odm-media = "odm.media.cli:main"
+odm-grabber = "odm.grabber.cli:main"
+odm-batch = "odm.grabber.batch_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"odm.gui" = ["assets/*.png", "assets/*.ico", "assets/icons/*.svg"]
