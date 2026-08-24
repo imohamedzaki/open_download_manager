@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
 
 
 class AddDownloadDialog(QDialog):
-    def __init__(self, parent=None, initial_url: str | None = None):
+    def __init__(self, parent=None, initial_url: str | None = None, *, initial_filename: str = '', browser_capture: bool = False):
         super().__init__(parent)
         self.settings = QSettings()
-        self.setWindowTitle('Download File Info')
+        self.setWindowTitle('Confirm Browser Download' if browser_capture else 'Download File Info')
         self.resize(650, 510)
 
         tabs = QTabWidget()
@@ -23,6 +23,7 @@ class AddDownloadDialog(QDialog):
         self.url_edit = QLineEdit()
         candidate = (initial_url or QApplication.clipboard().text()).strip()
         if candidate.startswith(('http://','https://')): self.url_edit.setText(candidate)
+        self.filename_edit = QLineEdit(Path(str(initial_filename).replace('\\','/')).name)
         self.destination_edit = QLineEdit(self.settings.value('downloads/default_directory', str(Path.home()/'Downloads'), type=str))
         browse = QPushButton('Browse...'); browse.clicked.connect(self._browse)
         destination_row = QHBoxLayout(); destination_row.addWidget(self.destination_edit,1); destination_row.addWidget(browse)
@@ -30,7 +31,9 @@ class AddDownloadDialog(QDialog):
         self.priority = QComboBox(); self.priority.addItems(['Normal','High','Low'])
         self.start_now = QCheckBox('Start downloading immediately'); self.start_now.setChecked(True)
         self.auto_category = QCheckBox('Automatically route to the configured category folder'); self.auto_category.setChecked(self.settings.value('categories/auto_route',False,type=bool))
-        form.addRow('URL:',self.url_edit); form.addRow('Save to:',destination_row); form.addRow('Maximum connections:',self.connections); form.addRow('Priority:',self.priority); form.addRow('',self.start_now); form.addRow('',self.auto_category)
+        if browser_capture:
+            notice=QLabel('A browser page requested this download. Review the URL and choose where to save it before continuing.');notice.setWordWrap(True);form.addRow('',notice)
+        form.addRow('URL:',self.url_edit); form.addRow('File name:',self.filename_edit); form.addRow('Save to:',destination_row); form.addRow('Maximum connections:',self.connections); form.addRow('Priority:',self.priority); form.addRow('',self.start_now); form.addRow('',self.auto_category)
         tabs.addTab(general,'General')
 
         # Engine / integrity
@@ -63,6 +66,7 @@ class AddDownloadDialog(QDialog):
         algo=self.checksum_algo.currentText().lower()
         return {
             'url':self.url_edit.text().strip(),'destination':self.destination_edit.text().strip(),
+            'suggested_filename':self.filename_edit.text().strip(),
             'connections':self.connections.value(),'priority':self.priority.currentText().lower(),'auto_start':self.start_now.isChecked(),
             'adaptive_connections':self.adaptive.isChecked(),'preallocate_output':self.preallocate.isChecked(),
             'verify_resume_identity':self.verify_resume.isChecked(),'checksum_algorithm':'' if algo=='none' else algo,

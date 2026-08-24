@@ -8,11 +8,11 @@ from urllib.parse import urlparse
 
 @dataclass(slots=True)
 class BridgeState:
-    running:bool=False;host:str='127.0.0.1';port:int=17654;pending:int=0;last_error:str='';captures_received:int=0;captures_processed:int=0;resource_batches_received:int=0;resources_received:int=0;decisions_processed:int=0
+    running:bool=False;host:str='127.0.0.1';port:int=17654;pending:int=0;last_error:str='';captures_received:int=0;captures_processed:int=0;resource_batches_received:int=0;resources_received:int=0;decisions_processed:int=0;probes_processed:int=0
 
 class BrowserBridgeServer:
-    def __init__(self,capture_handler=None,host='127.0.0.1',port=17654,resources_handler=None,decision_handler=None,rules_handler=None):
-        self.capture_handler=capture_handler or (lambda payload:None);self.resources_handler=resources_handler or (lambda payload:None);self.decision_handler=decision_handler or (lambda payload:{'intercept':True,'reason':'default'});self.rules_handler=rules_handler or (lambda:{})
+    def __init__(self,capture_handler=None,host='127.0.0.1',port=17654,resources_handler=None,decision_handler=None,rules_handler=None,probe_handler=None,format_capture_handler=None):
+        self.capture_handler=capture_handler or (lambda payload:None);self.resources_handler=resources_handler or (lambda payload:None);self.decision_handler=decision_handler or (lambda payload:{'intercept':True,'reason':'default'});self.rules_handler=rules_handler or (lambda:{});self.probe_handler=probe_handler or (lambda payload:{'ok':False,'error':'Format probing is not available.'});self.format_capture_handler=format_capture_handler or (lambda payload:{'accepted':False,'error':'Format downloads are not available.'})
         self.host=host;self.port=int(port);self.state=BridgeState(host=host,port=int(port));self._server=None;self._server_thread=None;self._worker_thread=None;self._stop=Event();self._queue=Queue(maxsize=300)
     @property
     def endpoint(self):return f'http://{self.host}:{self.state.port}'
@@ -20,7 +20,7 @@ class BrowserBridgeServer:
         if self.state.running:return True
         owner=self
         class Handler(BaseHTTPRequestHandler):
-            server_version='ODMBridge/0.7'
+            server_version='ODMBridge/0.9'
             def log_message(self,format,*args):return
             def _origin(self):return self.headers.get('Origin','')
             def _allowed(self):
@@ -47,7 +47,7 @@ class BrowserBridgeServer:
             def do_GET(self):
                 path=urlparse(self.path).path
                 if path=='/health':
-                    self._json(200,{'ok':True,'name':'Open Download Manager Browser Bridge','version':'0.7.0','running':owner.state.running,'pending':owner._queue.qsize(),'captures_received':owner.state.captures_received,'captures_processed':owner.state.captures_processed,'resource_batches_received':owner.state.resource_batches_received,'resources_received':owner.state.resources_received,'decisions_processed':owner.state.decisions_processed,'last_error':owner.state.last_error});return
+                    self._json(200,{'ok':True,'name':'Open Download Manager Browser Bridge','version':'0.9.0','running':owner.state.running,'pending':owner._queue.qsize(),'captures_received':owner.state.captures_received,'captures_processed':owner.state.captures_processed,'resource_batches_received':owner.state.resource_batches_received,'resources_received':owner.state.resources_received,'decisions_processed':owner.state.decisions_processed,'probes_processed':owner.state.probes_processed,'last_error':owner.state.last_error});return
                 if path=='/rules':
                     if not self._allowed():self._json(403,{'ok':False,'error':'Extension origin required'});return
                     try:self._json(200,{'ok':True,**(owner.rules_handler() or {})})
@@ -56,7 +56,7 @@ class BrowserBridgeServer:
                 self._json(404,{'ok':False,'error':'Not found'})
             def do_POST(self):
                 path=urlparse(self.path).path
-                if path not in {'/capture','/decision','/resources'}:self._json(404,{'ok':False,'error':'Not found'});return
+                if path not in {'/capture','/decision','/resources','/probe'}:self._json(404,{'ok':False,'error':'Not found'});return
                 if not self._authorized():return
                 try:payload=self._payload()
                 except Exception as e:self._json(400,{'ok':False,'error':str(e)});return
@@ -64,6 +64,13 @@ class BrowserBridgeServer:
                     try:
                         result=owner.decision_handler(payload) or {};owner.state.decisions_processed+=1;self._json(200,{'ok':True,'intercept':bool(result.get('intercept',False)),**result})
                     except Exception as e:owner.state.last_error=str(e);self._json(500,{'ok':False,'intercept':False,'error':str(e)})
+                    return
+                if path=='/probe':
+                    url=str(payload.get('url','')).strip()
+                    if not url.startswith(('http://','https://')):self._json(400,{'ok':False,'error':'HTTP/HTTPS URL required'});return
+                    try:
+                        result=owner.probe_handler(payload) or {};owner.state.probes_processed+=1;self._json(200,{'ok':True,**result})
+                    except Exception as e:owner.state.last_error=str(e);self._json(500,{'ok':False,'error':str(e)})
                     return
                 if path=='/resources':
                     resources=payload.get('resources')
@@ -75,6 +82,16 @@ class BrowserBridgeServer:
                     return
                 url=str(payload.get('url','')).strip()
                 if not url.startswith(('http://','https://')):self._json(400,{'ok':False,'error':'HTTP/HTTPS URL required'});return
+                if str(payload.get('format_id') or '').strip():
+                    # Format-specific captures (from the in-page overlay picker) are
+                    # resolved and started synchronously so the extension can surface
+                    # a real success/failure instead of a blind "accepted".
+                    try:
+                        result=owner.format_capture_handler(payload) or {}
+                        status=200 if result.get('accepted') else 502
+                        self._json(status,{'ok':bool(result.get('accepted')),**result})
+                    except Exception as e:owner.state.last_error=str(e);self._json(500,{'ok':False,'accepted':False,'error':str(e)})
+                    return
                 cid=f'cap-{int(time.time()*1000)}-{owner.state.captures_received+1}';payload['capture_id']=cid
                 try:owner._queue.put_nowait(payload)
                 except Exception:self._json(503,{'ok':False,'error':'Capture queue full'});return

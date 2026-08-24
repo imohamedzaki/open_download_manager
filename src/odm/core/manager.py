@@ -162,7 +162,12 @@ class DownloadManager:
             self.start_scheduler()
         return task
 
-    def add_browser_capture(self, payload: dict, *, destination='downloads', connections=8, auto_start=True):
+    def add_browser_capture(
+        self,payload:dict,*,destination='downloads',connections=8,auto_start=True,
+        priority=DownloadPriority.NORMAL,suggested_filename='',adaptive_connections=None,
+        preallocate_output=None,verify_resume_identity=None,checksum_algorithm='',
+        checksum_expected='',auth_username='',auth_password='',auto_category=True,
+    ):
         url = str(payload.get('url', '')).strip()
         if not url.startswith(('http://', 'https://')):
             raise ValueError('Browser capture did not contain a valid HTTP/HTTPS URL.')
@@ -175,12 +180,15 @@ class DownloadManager:
             headers = dict(headers); headers['User-Agent'] = user_agent
         referrer = str(payload.get('referrer') or payload.get('page_url') or '').strip()
         browser = str(payload.get('browser', '') or '').strip()
-        suggested = str(payload.get('filename') or payload.get('suggested_filename') or '').strip()
+        suggested = str(suggested_filename or payload.get('filename') or payload.get('suggested_filename') or '').strip()
         description = f"Captured from {browser or 'browser'}" + (f" • {referrer}" if referrer else '')
         return self.add_download(
-            url, destination, connections, DownloadPriority.NORMAL, auto_start,
+            url, destination, connections, priority, auto_start,
             0, description, headers, referrer, 'browser', browser, suggested,
-            auto_category=True,
+            adaptive_connections=adaptive_connections,preallocate_output=preallocate_output,
+            verify_resume_identity=verify_resume_identity,checksum_algorithm=checksum_algorithm,
+            checksum_expected=checksum_expected,auth_username=auth_username,
+            auth_password=auth_password,auto_category=auto_category,
         )
 
     def add_discovered_resource(self, resource, *, destination='downloads', connections=8, auto_start=True):

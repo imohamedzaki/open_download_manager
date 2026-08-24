@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections import deque
+from threading import Lock
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QMainWindow,
@@ -14,7 +16,8 @@ from PySide6.QtWidgets import (
 from odm.core.download_task import DownloadPriority, DownloadStatus, DownloadTask
 from odm.core.manager import DownloadManager
 from odm.integration.browser_bridge import BrowserBridgeServer
-from odm.integration.capture_policy import CapturePolicy,DEFAULT_INTERCEPT_EXTENSIONS
+from odm.integration.capture_policy import CapturePolicy,DEFAULT_INTERCEPT_EXTENSIONS,RepeatDownloadGuard
+from odm.media.manager import MediaManager
 from .add_download_dialog import AddDownloadDialog
 from .detail_dialog import DownloadDetailDialog
 from .formatting import file_category, format_bytes
@@ -34,6 +37,8 @@ from .system_actions import perform_system_action
 
 
 class MainWindow(QMainWindow):
+    browser_capture_requested = Signal(dict)
+
     def __init__(self, manager: DownloadManager):
         super().__init__()
         self.manager = manager
@@ -57,15 +62,23 @@ class MainWindow(QMainWindow):
         self.current_category = "All Downloads"
         self.detail_windows: list[DownloadDetailDialog] = []
         self._force_exit = False
+        self._exit_requested = False
         self._status_snapshot = {}
         self._clipboard_last = QApplication.clipboard().text().strip()
         self.setAcceptDrops(True)
+
+        self.media_manager = MediaManager(self.manager.database)
+        self.browser_repeat_guard = RepeatDownloadGuard()
+        self._browser_prompt_keys=set();self._browser_prompt_lock=Lock();self._browser_confirmation_queue=deque();self._browser_dialog_active=False
+        self.browser_capture_requested.connect(self._confirm_browser_capture)
 
         self.browser_bridge = BrowserBridgeServer(
             capture_handler=self._handle_browser_capture,
             resources_handler=self._handle_browser_resources,
             decision_handler=self._browser_capture_decision,
             rules_handler=self._browser_rules_snapshot,
+            probe_handler=self._browser_probe,
+            format_capture_handler=self._handle_browser_format_capture,
             port=self.settings.value("integration/browser_bridge_port", 17654, type=int),
         )
         if self.settings.value("integration/browser_bridge_enabled", True, type=bool):
@@ -132,13 +145,17 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(icon, self)
         self.tray.setToolTip("Open Download Manager")
 
-        menu = QMenu(self)
-        show_action = QAction("Show", self)
-        show_action.triggered.connect(self._restore_from_tray)
-        menu.addAction(show_action)
-        menu.addSeparator()
-        menu.addAction(self.exit_action)
-        self.tray.setContextMenu(menu)
+        # Keep explicit references: native Windows tray menus may outlive the
+        # local Python variables used to create them.
+        self.tray_menu = QMenu(self)
+        self.tray_show_action = QAction("Show", self.tray_menu)
+        self.tray_show_action.triggered.connect(self._restore_from_tray)
+        self.tray_menu.addAction(self.tray_show_action)
+        self.tray_menu.addSeparator()
+        self.tray_exit_action = QAction("Exit Open Download Manager", self.tray_menu)
+        self.tray_exit_action.triggered.connect(self._exit_app)
+        self.tray_menu.addAction(self.tray_exit_action)
+        self.tray.setContextMenu(self.tray_menu)
 
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
@@ -230,7 +247,7 @@ class MainWindow(QMainWindow):
         self.refresh_action.triggered.connect(self.refresh)
 
         self.exit_action = QAction("Exit", self)
-        self.exit_action.triggered.connect(self.close)
+        self.exit_action.triggered.connect(self._exit_app)
 
         self.about_action = QAction("About Open Download Manager", self)
         self.about_action.triggered.connect(self.show_about)
@@ -646,7 +663,7 @@ class MainWindow(QMainWindow):
         CaptureRulesDialog(self.manager.database,self).exec()
 
     def open_media_downloader(self) -> None:
-        MediaDownloadDialog(self.manager.database,self).exec()
+        MediaDownloadDialog(self.manager.database,self,media_manager=self.media_manager).exec()
 
     def open_grabber_projects(self) -> None:
         GrabberProjectsDialog(self.manager, self).exec()
@@ -699,8 +716,7 @@ class MainWindow(QMainWindow):
         self._completion_action_fired = True
 
         if action == 'exit':
-            self._force_exit = True
-            self.close()
+            self._exit_app()
             return
 
         label = 'put the computer to sleep' if action == 'sleep' else 'shut down the computer'
@@ -719,7 +735,19 @@ class MainWindow(QMainWindow):
         return CapturePolicy(extensions=extensions,excluded_domains=excluded,min_size_bytes=max(0,self.settings.value("capture/min_size_kb",0,type=int)*1024),intercept_unknown=self.settings.value("capture/intercept_unknown",False,type=bool),intercept_media=self.settings.value("capture/intercept_media",True,type=bool),intercept_manifests=self.settings.value("capture/intercept_manifests",True,type=bool))
 
     def _browser_capture_decision(self,payload:dict) -> dict:
-        rule=self.manager.database.site_rule_for_url(payload.get("url",""));return self._capture_policy().evaluate(payload,site_action=rule["action"] if rule else None).to_dict()
+        rule=self.manager.database.site_rule_for_url(payload.get("url",""));decision=self._capture_policy().evaluate(payload,site_action=rule["action"] if rule else None)
+        result=decision.to_dict()
+        if not decision.intercept:return result
+        repeat=self.browser_repeat_guard.check(
+            payload,
+            enabled=self.settings.value('integration/repeat_block_enabled',True,type=bool),
+            max_attempts=self.settings.value('integration/repeat_block_limit',3,type=int),
+            window_seconds=self.settings.value('integration/repeat_block_window_seconds',30,type=int),
+            block_seconds=self.settings.value('integration/repeat_block_minutes',5,type=int)*60,
+        )
+        if repeat.blocked:
+            return {**result,'intercept':False,'cancel_browser':True,'reason':'repeat-blocked','retry_after_seconds':repeat.retry_after_seconds}
+        return result
 
     def _handle_browser_resources(self,payload:dict) -> int:
         resources=payload.get("resources")
@@ -741,19 +769,118 @@ class MainWindow(QMainWindow):
             self.browser_bridge.restart(port)
 
     def _handle_browser_capture(self, payload: dict):
+        # Browser bridge callbacks run on a worker thread. Queue the request onto
+        # Qt's GUI thread; a task is created only after the user accepts.
+        prompt=dict(payload);key=RepeatDownloadGuard.fingerprint(prompt)
+        with self._browser_prompt_lock:
+            if key in self._browser_prompt_keys:return {'confirmation_pending':True,'duplicate_prompt':True}
+            self._browser_prompt_keys.add(key)
+        prompt['_odm_prompt_key']=key;self.browser_capture_requested.emit(prompt)
+        return {'confirmation_pending':True}
+
+    @Slot(dict)
+    def _confirm_browser_capture(self,payload:dict) -> None:
+        self._browser_confirmation_queue.append(payload)
+        if self._browser_dialog_active:return
+        self._browser_dialog_active=True
+        try:
+            while self._browser_confirmation_queue:self._show_browser_capture_dialog(self._browser_confirmation_queue.popleft())
+        finally:
+            self._browser_dialog_active=False
+
+    def _show_browser_capture_dialog(self,payload:dict) -> None:
+        prompt_key=payload.pop('_odm_prompt_key','')
+        if self.isMinimized():self.showNormal()
+        self.show();self.raise_();self.activateWindow()
+        dialog=AddDownloadDialog(
+            self,initial_url=str(payload.get('url','')),
+            initial_filename=str(payload.get('filename') or payload.get('suggested_filename') or ''),
+            browser_capture=True,
+        )
+        try:
+            if dialog.exec()!=dialog.DialogCode.Accepted:return
+            values=dialog.values();priority={'low':DownloadPriority.LOW,'normal':DownloadPriority.NORMAL,'high':DownloadPriority.HIGH}[values.pop('priority')]
+            selected_url=values.pop('url');payload=dict(payload);payload['url']=selected_url
+            try:
+                task=self.manager.add_browser_capture(payload,priority=priority,**values)
+            except Exception as exc:
+                QMessageBox.critical(self,'Unable to Add Browser Download',str(exc));return
+            self.refresh()
+            if values.get('auto_start',True):self._show_task_details(task.id)
+        finally:
+            with self._browser_prompt_lock:self._browser_prompt_keys.discard(prompt_key)
+
+    def _handle_browser_format_capture(self, payload: dict) -> dict:
+        """Route a capture that names a specific yt-dlp format (sent by the
+        in-page overlay picker) to the media pipeline instead of a plain
+        HTTP download. Runs synchronously so the extension gets a real
+        success/failure response.
+        """
+        format_id = str(payload.get("format_id") or "").strip()
+        url = str(payload.get("url") or payload.get("page_url") or "").strip()
+        if not format_id or not url:
+            return {"accepted": False, "error": "Missing URL or format."}
+
         destination = self.settings.value(
             "downloads/default_directory",
             str(Path.home() / "Downloads"),
             type=str,
         )
         connections = self.settings.value("downloads/connections", 8, type=int)
-        auto_start = self.settings.value("integration/browser_auto_start", True, type=bool)
-        return self.manager.add_browser_capture(
-            payload,
-            destination=destination,
-            connections=connections,
-            auto_start=auto_start,
-        )
+
+        try:
+            manifest = self.media_manager.analyze(url)
+        except Exception as exc:
+            return {"accepted": False, "error": str(exc)}
+
+        is_audio = any(track.id == format_id for track in manifest.audio_tracks)
+        variant_id = "" if is_audio else format_id
+        audio_id = format_id if is_audio else ""
+
+        try:
+            job = self.media_manager.start(
+                manifest,
+                destination=destination,
+                output_name=manifest.title or "media",
+                variant_id=variant_id,
+                audio_id=audio_id,
+                connections=connections,
+            )
+        except Exception as exc:
+            return {"accepted": False, "error": str(exc)}
+        return {"accepted": True, "capture_id": job.id, "media_job_id": job.id}
+
+    def _browser_probe(self, payload: dict) -> dict:
+        url = str(payload.get("url", "")).strip()
+        if not url:
+            return {"ok": False, "error": "Missing URL."}
+        try:
+            manifest = self.media_manager.analyze(url)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "title": manifest.title,
+            "variants": [
+                {
+                    "id": v.id,
+                    "label": v.label,
+                    "resolution": v.resolution or v.label,
+                    "ext": v.extra.get("ext", v.mime_type),
+                    "filesize_label": v.extra.get("filesize_label", ""),
+                }
+                for v in manifest.variants
+            ],
+            "audio_tracks": [
+                {
+                    "id": t.id,
+                    "label": t.label,
+                    "ext": t.extra.get("ext", t.mime_type),
+                    "filesize_label": t.extra.get("filesize_label", ""),
+                }
+                for t in manifest.audio_tracks
+            ],
+        }
 
     def _context_menu(self, position) -> None:
         if not self.selected_task():
@@ -842,6 +969,23 @@ class MainWindow(QMainWindow):
         self.copy_url_action.setEnabled(task is not None)
         self.redownload_action.setEnabled(task is not None)
 
+    def _exit_app(self, _checked: bool = False) -> None:
+        """Actually quit ODM, bypassing the close-to-tray behavior.
+
+        Used by the tray/File menu "Exit" actions, which must terminate the
+        app even when "close to tray" is enabled — unlike the window's X
+        button, which should still minimize to tray.
+        """
+        if self._exit_requested:return
+        self._exit_requested=True
+        # Leave the native tray-menu callback before destroying its owner.
+        QTimer.singleShot(0,self._perform_exit)
+
+    def _perform_exit(self) -> None:
+        if self.manager.active_count()>0 and not self.isVisible():self._restore_from_tray()
+        self._force_exit=True
+        self.close()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if (not self._force_exit and self.tray and self.tray.isVisible() and self.settings.value("ui/close_to_tray", True, type=bool)):
             self.hide()
@@ -852,7 +996,7 @@ class MainWindow(QMainWindow):
         if active > 0:
             answer = QMessageBox.question(self, "Exit Open Download Manager", f"{active} download(s) are active.\n\nExit and pause them so they can be resumed later?")
             if answer != QMessageBox.StandardButton.Yes:
-                event.ignore(); return
+                self._force_exit=False;self._exit_requested=False;event.ignore();return
         self.refresh_timer.stop(); self.schedule_timer.stop(); self.clipboard_timer.stop()
         self.browser_bridge.stop()
         self.manager.shutdown(pause_active=True, timeout=5)

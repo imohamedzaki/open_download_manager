@@ -22,10 +22,10 @@ class _Signals(QObject):
 
 
 class MediaDownloadDialog(QDialog):
-    def __init__(self, database, parent=None, initial_url: str = ""):
+    def __init__(self, database, parent=None, initial_url: str = "", media_manager: MediaManager | None = None):
         super().__init__(parent)
         self.database = database
-        self.media_manager = MediaManager(database)
+        self.media_manager = media_manager or MediaManager(database)
         self.settings = QSettings()
         self.manifest = None
         self.signals = _Signals()

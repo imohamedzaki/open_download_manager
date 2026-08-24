@@ -1,8 +1,12 @@
 from __future__ import annotations
+from collections import defaultdict,deque
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
-from urllib.parse import unquote,urlparse
+import re
+from threading import Lock
+from time import monotonic
+from urllib.parse import unquote,urlparse,urlunparse
 
 MEDIA_EXTENSIONS={"mp4","mkv","webm","mov","avi","wmv","m4v","flv","mp3","m4a","aac","flac","wav","ogg","opus"}
 VIDEO_EXTENSIONS={"mp4","mkv","webm","mov","avi","wmv","m4v","flv"}
@@ -67,3 +71,37 @@ class CapturePolicy:
         if ext and ext in self.extensions:return CaptureDecision(True,'configured-extension',kind,ext)
         if self.intercept_unknown:return CaptureDecision(True,'unknown-enabled',kind,ext)
         return CaptureDecision(False,'not-matched',kind,ext)
+
+@dataclass(slots=True)
+class RepeatDecision:
+    blocked:bool;attempts:int=0;retry_after_seconds:int=0
+
+class RepeatDownloadGuard:
+    """Thread-safe, in-memory protection against retry storms from browser pages."""
+    def __init__(self,clock=monotonic):
+        self._clock=clock;self._events=defaultdict(deque);self._blocked_until={};self._lock=Lock()
+
+    @staticmethod
+    def fingerprint(payload:dict)->str:
+        url=str(payload.get('url','') or '').strip();parsed=urlparse(url)
+        filename=str(payload.get('filename') or payload.get('suggested_filename') or '').replace('\\','/').rsplit('/',1)[-1].strip().lower()
+        # Browsers add " (1)", " (2)", ... to duplicate filenames. Treat
+        # those as the same file so a retry storm cannot bypass the guard.
+        filename=re.sub(r' \(\d+\)(?=\.[^.]+$)', '', filename)
+        stable_url=urlunparse((parsed.scheme.lower(),parsed.netloc.lower(),parsed.path,'',parsed.query if not filename else '',''))
+        return f'{stable_url}|{filename}'
+
+    def check(self,payload:dict,*,enabled=True,max_attempts=3,window_seconds=30,block_seconds=300)->RepeatDecision:
+        if not enabled:return RepeatDecision(False)
+        limit=max(1,int(max_attempts));window=max(1,int(window_seconds));block_for=max(1,int(block_seconds));now=float(self._clock());key=self.fingerprint(payload)
+        with self._lock:
+            blocked_until=self._blocked_until.get(key,0.0)
+            if blocked_until>now:return RepeatDecision(True,limit+1,max(1,int(blocked_until-now)))
+            self._blocked_until.pop(key,None)
+            events=self._events[key]
+            while events and events[0]<=now-window:events.popleft()
+            events.append(now)
+            if len(events)>limit:
+                self._blocked_until[key]=now+block_for;events.clear()
+                return RepeatDecision(True,limit+1,block_for)
+            return RepeatDecision(False,len(events),0)

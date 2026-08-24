@@ -8,11 +8,13 @@ import shutil
 from threading import Event, Lock
 from urllib.parse import urlparse
 
+from . import ytdlp as ytdlp_backend
 from .dash import DASHParseError, DASHProtectedError, is_dash, parse_mpd, to_variants
 from .ffmpeg import available as ffmpeg_available, merge_av, remux
 from .hls import HLSEncryptedError, HLSParseError, is_hls, parse_master, parse_media
 from .http import MediaHttpClient
 from .models import MediaFormat, MediaJob, MediaJobStatus, MediaManifest, MediaTrack, MediaVariant
+from .ytdlp import YtDlpCancelled, YtDlpError, YtDlpUnavailable
 
 
 class MediaEngineError(RuntimeError):
@@ -40,7 +42,10 @@ class MediaEngine:
         self.http = MediaHttpClient(timeout=timeout)
 
     def analyze(self, url: str, headers: dict[str, str] | None = None) -> MediaManifest:
-        text, response_headers, final_url = self.http.fetch_text(url, headers)
+        try:
+            text, response_headers, final_url = self.http.fetch_text(url, headers)
+        except Exception as exc:
+            return self._analyze_ytdlp(url, exc)
         content_type = response_headers.get("content-type", "").lower()
 
         try:
@@ -54,7 +59,23 @@ class MediaEngine:
         except (HLSParseError, DASHParseError) as exc:
             raise MediaEngineError(str(exc)) from exc
 
-        raise MediaEngineError("The URL is not a recognized HLS (.m3u8) or DASH (.mpd) manifest.")
+        # Not a direct manifest (e.g. a YouTube watch page or other video-hosting
+        # webpage) -- fall back to yt-dlp, which can resolve the page into a list
+        # of downloadable formats.
+        return self._analyze_ytdlp(url, None)
+
+    def _analyze_ytdlp(self, url: str, fetch_error: Exception | None) -> MediaManifest:
+        try:
+            return ytdlp_backend.probe(url)
+        except YtDlpUnavailable as exc:
+            raise MediaEngineError(str(exc)) from exc
+        except YtDlpError as exc:
+            if fetch_error is not None:
+                raise MediaEngineError(
+                    f"The URL is not a recognized HLS (.m3u8) or DASH (.mpd) manifest, and yt-dlp "
+                    f"could not resolve it either: {exc}"
+                ) from exc
+            raise MediaEngineError(str(exc)) from exc
 
     def _analyze_hls(self, text: str, final_url: str) -> MediaManifest:
         master = parse_master(text, final_url)
@@ -141,6 +162,21 @@ class MediaEngine:
                 progress_callback=progress_callback,
                 cancel_event=cancel_event,
             )
+
+        if manifest.format == MediaFormat.YTDLP:
+            try:
+                return ytdlp_backend.download(
+                    job,
+                    manifest,
+                    variant_id=variant_id,
+                    audio_id=audio_id,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                )
+            except YtDlpCancelled as exc:
+                raise MediaCancelled(str(exc)) from exc
+            except (YtDlpUnavailable, YtDlpError) as exc:
+                raise MediaEngineError(str(exc)) from exc
 
         raise MediaEngineError(f"Unsupported media format: {manifest.format}")
 

@@ -10,6 +10,7 @@ from uuid import uuid4
 class MediaFormat(str, Enum):
     HLS = "hls"
     DASH = "dash"
+    YTDLP = "ytdlp"
 
 
 class MediaJobStatus(str, Enum):

@@ -41,6 +41,12 @@ class BrowserIntegrationDialog(QDialog):
         firefox_button = QPushButton("Open Firefox Extension Folder")
         firefox_button.clicked.connect(lambda: self._open_folder(self.project_root / "browser-extension" / "firefox"))
 
+        chrome_extensions_button = QPushButton("Open chrome://extensions")
+        chrome_extensions_button.clicked.connect(lambda: self._open_url("chrome://extensions"))
+
+        edge_extensions_button = QPushButton("Open edge://extensions")
+        edge_extensions_button.clicked.connect(lambda: self._open_url("edge://extensions"))
+
         test_button = QPushButton("Refresh Bridge Status")
         test_button.clicked.connect(self.refresh_status)
 
@@ -60,14 +66,20 @@ class BrowserIntegrationDialog(QDialog):
             "<b>Firefox</b><br>"
             "Open <code>about:debugging#/runtime/this-firefox</code>, choose "
             "<b>Load Temporary Add-on</b>, and select the Firefox manifest.json.<br><br>"
-            "Phase 7 also discovers direct media and downloadable page resources. The extension hands HTTP/HTTPS URLs to a bridge bound to "
-            "<code>127.0.0.1</code>. If ODM is unavailable, normal browser downloads are left untouched."
+            "The extension also discovers direct media and downloadable page resources, and shows an in-page "
+            "download button with a video/audio quality picker on sites like YouTube. It hands HTTP/HTTPS URLs "
+            "to a bridge bound to <code>127.0.0.1</code>. If ODM is unavailable, normal browser downloads are "
+            "left untouched."
         )
         instructions.setWordWrap(True)
 
         folder_row = QHBoxLayout()
         folder_row.addWidget(chromium_button)
         folder_row.addWidget(firefox_button)
+
+        extensions_page_row = QHBoxLayout()
+        extensions_page_row.addWidget(chrome_extensions_button)
+        extensions_page_row.addWidget(edge_extensions_button)
 
         close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close_buttons.rejected.connect(self.reject)
@@ -77,6 +89,7 @@ class BrowserIntegrationDialog(QDialog):
         layout.addLayout(buttons_row)
         layout.addWidget(instructions)
         layout.addLayout(folder_row)
+        layout.addLayout(extensions_page_row)
         layout.addStretch(1)
         layout.addWidget(close_buttons)
 
@@ -101,6 +114,15 @@ class BrowserIntegrationDialog(QDialog):
             QMessageBox.warning(self, "Browser Extension", f"Extension folder not found:\n{path}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _open_url(self, url: str) -> None:
+        if not QDesktopServices.openUrl(QUrl(url)):
+            QMessageBox.warning(
+                self,
+                "Browser Extension",
+                f"Could not open {url}\n\nMake sure the browser is installed, then open this "
+                "address manually.",
+            )
 
 
 _FIRST_RUN_KEY = "integration/browser_extension_prompt_answered"

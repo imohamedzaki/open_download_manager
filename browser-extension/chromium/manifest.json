@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Open Download Manager Integration",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "description": "Intercept downloads and discover media/resources for Open Download Manager.",
   "permissions": [
     "downloads",
@@ -9,7 +9,8 @@
     "contextMenus",
     "storage",
     "tabs",
-    "notifications"
+    "notifications",
+    "webRequest"
   ],
   "host_permissions": [
     "<all_urls>",
@@ -25,9 +26,12 @@
         "https://*/*"
       ],
       "js": [
-        "content_script.js"
+        "content_script.js",
+        "overlay.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
     }
   ],
   "action": {

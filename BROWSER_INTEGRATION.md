@@ -38,7 +38,9 @@ Normal websites are rejected by the capture endpoint. `/capture` accepts browser
 
 ## Interception behavior
 
-The extension first asks the local ODM bridge to accept the URL. The browser download is cancelled only after the bridge returns `accepted: true`. If ODM is not running or browser integration is disabled, the browser keeps downloading normally.
+The extension first asks the local ODM bridge whether the URL matches the capture rules. The browser download is cancelled only after the bridge accepts it, then ODM opens **Confirm Browser Download**. No ODM task is created until the user reviews the URL, filename, destination, and presses OK.
+
+Repeat protection is enabled by default. ODM coalesces duplicate confirmation prompts and blocks the fourth matching request within 30 seconds for five minutes. The limit, detection window, block duration, and the protection itself are configurable under **Settings → Desktop & Integration**. If ODM is unavailable or integration is disabled, the browser keeps downloading normally.
 
 ## Cookies and credentials
 
